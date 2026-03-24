@@ -1,8 +1,8 @@
 import requests
-import asyncio
 import random
 import string
 from datetime import datetime
+import asyncio
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 
@@ -269,7 +269,7 @@ def get_prediction(history):
     return final_pred, confidence
 
 # ============================================
-# FETCH API DATA
+# FETCH DATA
 # ============================================
 
 def fetch_data():
@@ -284,57 +284,29 @@ def fetch_data():
                     numbers.append(int(item['number']))
                     periods.append(item.get('issueNumber', ''))
             return numbers, periods
-    except Exception as e:
-        print(f"API Error: {e}")
-    # Demo data with proper period format
-    base = datetime.now().strftime("%Y%m%d%H%M")
-    demo_periods = [str(int(base) + i) for i in range(15)]
-    return [3, 7, 2, 8, 1, 9, 4, 6, 5, 7], demo_periods
-
-# ============================================
-# PERIOD LOGIC - NEXT PERIOD (1 MINUTE AHEAD)
-# ============================================
+    except:
+        pass
+    return [3, 7, 2, 8, 1, 9, 4, 6, 5, 7], [f"20240324{str(1430 + i).zfill(4)}" for i in range(10)]
 
 def get_next_period(periods):
-    """
-    HTML Logic EXACT:
-    const latest = list[0];
-    const nextIssue = (BigInt(latest.issueNumber) + 1n).toString();
-    return nextIssue.slice(-4);
-    
-    Example: 
-    API gives 202403241430 -> returns 1431
-    API gives 202403241431 -> returns 1432
-    """
     if not periods or len(periods) == 0:
-        # Fallback: current time + 1 minute
         now = datetime.now()
-        next_minute = now.minute + 1
-        next_hour = now.hour
-        if next_minute >= 60:
-            next_minute = 0
-            next_hour += 1
+        next_minute = (now.minute + 1) % 60
+        next_hour = now.hour + (1 if now.minute == 59 else 0)
         return f"{next_hour:02d}{next_minute:02d}"
-    
     latest_period = periods[0]
     try:
-        # Convert to integer and add 1
         next_period_num = int(latest_period) + 1
         next_period = str(next_period_num)
-        # Return last 4 digits
         return next_period[-4:]
     except:
         return datetime.now().strftime("%H%M")
 
-def get_actual_result_for_period(periods, numbers, target_period_display):
-    """
-    Find actual result for a given period display (last 4 digits)
-    """
+def get_actual_result(periods, numbers, target):
     for i, p in enumerate(periods):
         p_display = p[-4:] if len(p) >= 4 else p
-        if p_display == target_period_display:
-            if i < len(numbers):
-                return classify(numbers[i])
+        if p_display == target and i < len(numbers):
+            return classify(numbers[i])
     return None
 
 # ============================================
@@ -421,7 +393,7 @@ async def stop(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 # ============================================
-# AUTO PREDICTION - HAR MINUTE
+# AUTO PREDICTION
 # ============================================
 
 async def auto_predict(context: ContextTypes.DEFAULT_TYPE):
@@ -430,147 +402,75 @@ async def auto_predict(context: ContextTypes.DEFAULT_TYPE):
     if not users:
         return
     
-    # Fetch data from API
     numbers, periods = fetch_data()
     if not numbers or not periods:
-        print("⚠️ No data from API")
         return
     
-    # Get NEXT period (1 minute ahead) - EXACT HTML LOGIC
-    next_period_display = get_next_period(periods)
+    next_period = get_next_period(periods)
+    current_result = classify(numbers[0])
     
-    # Get current period and result
-    current_period_full = periods[0]
-    current_period_display = current_period_full[-4:] if len(current_period_full) >= 4 else current_period_full
-    current_number = numbers[0]
-    current_result = classify(current_number)
-    
-    print(f"📊 API Period: {current_period_full} -> Display: {current_period_display} | Result: {current_result}")
-    print(f"📊 NEXT Period (Prediction for): {next_period_display}")
-    
-    # Process each user
     for user_id in list(users.keys()):
         user_data = users[user_id]
         device_id = user_data["device_id"]
         multiplier = user_data["multiplier"]
-        last_prediction_period = user_data.get("last_period")
-        last_prediction = user_data.get("last_prediction")
-        last_result_period = user_data.get("last_result_period")
+        last_period = user_data.get("last_period")
+        last_pred = user_data.get("last_prediction")
         
-        # Check access
         if not check_device_access(device_id):
             if user_id in users:
                 del users[user_id]
             continue
         
-        # Check previous period result
-        if last_prediction_period and last_prediction_period != next_period_display and last_prediction and last_result_period != last_prediction_period:
-            
-            # Find actual result for that period
-            actual_result = get_actual_result_for_period(periods, numbers, last_prediction_period)
-            
-            if actual_result is None:
-                actual_result = current_result
-            
-            is_win = (last_prediction == actual_result)
-            invest_amount = 10 * multiplier
+        # Check previous result
+        if last_period and last_period != next_period and last_pred:
+            actual = get_actual_result(periods, numbers, last_period) or current_result
+            is_win = (last_pred == actual)
+            invest = 10 * multiplier
             
             if is_win:
                 users[user_id]["multiplier"] = 1
-                win_msg = f"""
-🎲 *WIN* 🎲
-━━━━━━━━━━━━━━━━━━━
-
-🆔 *Period:* {last_prediction_period}
-🎯 *Prediction:* {last_prediction}
-📊 *Result:* {actual_result}
-
-✅ *WIN!* ✅
-
-💰 *Investment:* ₹{invest_amount}
-💎 *Multiply:* {multiplier}x
-🎉 *Congratulations!*
-"""
-                await context.bot.send_message(user_id, win_msg, parse_mode='Markdown')
-                print(f"✅ WIN to {user_id} - Period: {last_prediction_period}")
+                msg = f"🎲 *WIN* 🎲\n━━━━━━━━━━━━━━━━━━━\n🆔 Period: {last_period}\n🎯 Prediction: {last_pred}\n📊 Result: {actual}\n\n✅ *WIN!* ✅\n\n💰 Investment: ₹{invest}\n💎 Multiply: {multiplier}x\n🎉 Congratulations!"
             else:
-                new_multiplier = multiplier * 3
-                users[user_id]["multiplier"] = new_multiplier
-                loss_msg = f"""
-🎲 *LOSS* 🎲
-━━━━━━━━━━━━━━━━━━━
-
-🆔 *Period:* {last_prediction_period}
-🎯 *Prediction:* {last_prediction}
-📊 *Result:* {actual_result}
-
-❌ *LOSS!* ❌
-
-💰 *Investment:* ₹{invest_amount}
-💎 *Multiply:* {multiplier}x
-📈 *Next:* {new_multiplier}x
-
-*Better luck next time!*
-"""
-                await context.bot.send_message(user_id, loss_msg, parse_mode='Markdown')
-                print(f"❌ LOSS to {user_id} - Period: {last_prediction_period}")
+                new_mult = multiplier * 3
+                users[user_id]["multiplier"] = new_mult
+                msg = f"🎲 *LOSS* 🎲\n━━━━━━━━━━━━━━━━━━━\n🆔 Period: {last_period}\n🎯 Prediction: {last_pred}\n📊 Result: {actual}\n\n❌ *LOSS!* ❌\n\n💰 Investment: ₹{invest}\n💎 Multiply: {multiplier}x\n📈 Next: {new_mult}x\n\n*Better luck next time!*"
             
-            users[user_id]["last_result_period"] = last_prediction_period
+            await context.bot.send_message(user_id, msg, parse_mode='Markdown')
+            users[user_id]["last_result_period"] = last_period
         
-        # Generate new prediction for NEXT period
-        if last_prediction_period == next_period_display:
+        # New prediction
+        if last_period == next_period:
             continue
         
-        # Get prediction using HTML logic
         prediction, confidence = get_prediction(numbers)
-        current_multiplier = users[user_id]["multiplier"]
-        invest_amount = 10 * current_multiplier
+        curr_mult = users[user_id]["multiplier"]
+        invest = 10 * curr_mult
         
-        # Save prediction
-        users[user_id]["last_period"] = next_period_display
+        users[user_id]["last_period"] = next_period
         users[user_id]["last_prediction"] = prediction
         
-        # Send prediction message
-        pred_msg = f"""
-🎯 *PREDICTION*
-━━━━━━━━━━━━━━━━━━━
-
-🆔 *Period:* {next_period_display}
-🎲 *Prediction:* *{prediction}*
-📊 *Confidence:* {confidence}%
-
-━━━━━━━━━━━━━━━━━━━
-💰 *INVEST:* ₹{invest_amount}
-💎 *MULTIPLY:* {current_multiplier}x
-💵 *PURCHASE PRICE:* ₹{invest_amount}
-
-━━━━━━━━━━━━━━━━━━━
-⏰ *Next result in 1 minute!*
-"""
-        sent = await context.bot.send_message(user_id, pred_msg, parse_mode='Markdown')
+        msg = f"🎯 *PREDICTION*\n━━━━━━━━━━━━━━━━━━━\n🆔 Period: {next_period}\n🎲 Prediction: *{prediction}*\n📊 Confidence: {confidence}%\n\n━━━━━━━━━━━━━━━━━━━\n💰 INVEST: ₹{invest}\n💎 MULTIPLY: {curr_mult}x\n💵 PURCHASE PRICE: ₹{invest}\n\n━━━━━━━━━━━━━━━━━━━\n⏰ Next result in 1 minute!"
+        
+        sent = await context.bot.send_message(user_id, msg, parse_mode='Markdown')
         users[user_id]["last_message_id"] = sent.message_id
-        print(f"✅ Prediction to {user_id}: {prediction} ({current_multiplier}x) for period {next_period_display}")
+        print(f"✅ Sent to {user_id}: {prediction} ({curr_mult}x)")
 
 # ============================================
 # MAIN
 # ============================================
 
-def main():
-    print("=" * 55)
-    print("🤖 SHIKAARI BOSS PREDICTION BOT")
-    print("=" * 55)
-    print("📡 HTML Logic: L1-L13 Weighted Voting")
-    print("📅 Period: NEXT period (1 minute ahead)")
-    print("   Example: API 202403241430 -> Shows 1431")
-    print("   Example: API 202403241431 -> Shows 1432")
-    print("🎯 Auto-predictions every 60 seconds")
-    print("💰 Win: Reset 1x | Loss: 3x Increase")
-    print("=" * 55)
+async def main():
+    print("=" * 50)
+    print("🤖 WIN MAX PREDICTION BOT")
+    print("=" * 50)
+    print("Bot starting...")
     
     app = Application.builder().token(TOKEN).build()
+    
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("stop", stop))
     
+    # Auto prediction every 60 seconds
     job_queue = app.job_queue
     if job_queue:
         job_queue.run_repeating(auto_predict, interval=60, first=10)
@@ -578,9 +478,14 @@ def main():
     
     print("✅ Bot is running!")
     print("📱 Commands: /start, /stop")
-    print("=" * 55)
+    print("=" * 50)
     
-    app.run_polling()
+    await app.initialize()
+    await app.start()
+    await app.updater.start_polling()
+    
+    # Keep running
+    await asyncio.Event().wait()
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
